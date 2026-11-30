@@ -135,7 +135,7 @@ export default function RepDashboard() {
 
       {/* Section 1: Your Commission */}
       <SectionTitle>Your Commission</SectionTitle>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <MetricCard
           label="Gross Commission This Month"
           value={formatCurrency(commission?.gross || 0)}
@@ -144,14 +144,6 @@ export default function RepDashboard() {
         <MetricCard
           label={`YTD ${month.slice(0, 4)}`}
           value={formatCurrency(commission?.ytd || 0)}
-        />
-        <MetricCard
-          label="Outstanding (Unpaid)"
-          value={formatCurrency(commission?.outstanding || 0)}
-        />
-        <MetricCard
-          label="Commission Status"
-          value={commission?.paid ? 'Paid' : 'Pending'}
         />
       </div>
 
