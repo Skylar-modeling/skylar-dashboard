@@ -225,30 +225,6 @@ export default function ManagerDashboard() {
         </div>
       </div>
 
-      {/* Section 1: Needs Attention — prioritized worklist pinned to the very top */}
-      <SectionTitle>Needs Attention</SectionTitle>
-      <NeedsAttention alerts={alerts} data={data} />
-
-      {/* Section 2: Recent Activity — chronological 7-day feed of every meaningful event */}
-      <SectionTitle>Recent Activity (last 30 days)</SectionTitle>
-      <ActivityFeed events={recentActivity} data={data} />
-
-      {/* Section 3: AR Aging — clickable buckets drill into Open Accounts below */}
-      <SectionTitle>Accounts Receivable Aging</SectionTitle>
-      <ARAging
-        buckets={arAging}
-        selectedKey={agingBucket?.key || null}
-        onBucketClick={(b) => {
-          setAgingBucket(b);
-          if (b) {
-            requestAnimationFrame(() => {
-              const el = document.getElementById('open-accounts-section');
-              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            });
-          }
-        }}
-      />
-
       {/* YTD Summary — mirrors CEO view minus Profit/Margin */}
       {ytdMetrics && (
         <>
@@ -367,6 +343,30 @@ export default function ManagerDashboard() {
       ) : (
         <EmptyState title="No trend data" message="Revenue trend data will appear once multiple months of data are available." />
       )}
+
+      {/* Needs Attention — moved below Revenue Trend so the top of the page stays on the overview */}
+      <SectionTitle>Needs Attention</SectionTitle>
+      <NeedsAttention alerts={alerts} data={data} />
+
+      {/* Recent Activity — chronological 30-day feed of every meaningful event */}
+      <SectionTitle>Recent Activity (last 30 days)</SectionTitle>
+      <ActivityFeed events={recentActivity} data={data} />
+
+      {/* AR Aging — clickable buckets drill into Open Accounts below */}
+      <SectionTitle>Accounts Receivable Aging</SectionTitle>
+      <ARAging
+        buckets={arAging}
+        selectedKey={agingBucket?.key || null}
+        onBucketClick={(b) => {
+          setAgingBucket(b);
+          if (b) {
+            requestAnimationFrame(() => {
+              const el = document.getElementById('open-accounts-section');
+              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            });
+          }
+        }}
+      />
 
       {/* Section 8: Per-cohort class roster — scan workflow for "is anyone misplaced?" */}
       <SectionTitle>Class Roster by Cohort</SectionTitle>
