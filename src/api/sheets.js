@@ -119,6 +119,10 @@ function normalizeTabData(key, rows) {
       totalCollected: parseNumeric(col(r, 'Total Collected')),
       // col AD — per-student refund total
       refundAmount: parseNumeric(col(r, 'Refund')),
+      // col AF — running total of Active late fees from the LATE_FEES tab
+      // (SUMIFS on StudentId + Email + Status="Active"). Zero when no fees
+      // have been added for this student.
+      totalLateFees: parseNumeric(col(r, 'Total Late Fees', 'Total Late\nFees ($)')),
       // col AI — enrollment status drives cancellation-aware AK / AL formulas
       enrollmentStatus: col(r, 'Enrollment Status'),
       cancellationDate: col(r, 'Cancellation Date'),

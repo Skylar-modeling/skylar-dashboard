@@ -112,14 +112,20 @@ export function computeStudentFinancials(student, payments) {
   // Recognized revenue: cancellation OR real refund → cash-basis; else full effective contract.
   const recognizedRevenue = (isCancelled || hasRealRefund) ? amountPaid : effectiveContractPrice;
 
-  const outstanding = isCancelled ? 0 : Math.max(0, effectiveContractPrice - amountPaid);
+  // Late fees from STUDENTS_MASTER!AF (sum of Active rows in LATE_FEES tab).
+  // Added to outstanding for non-cancelled students, mirroring the sheet's
+  // updated AL formula. Zero when the student has no fees on file.
+  const totalLateFees = Math.max(0, student.totalLateFees || 0);
+  const outstandingBeforeFees = isCancelled ? 0 : Math.max(0, effectiveContractPrice - amountPaid);
+  const outstanding = isCancelled ? 0 : outstandingBeforeFees + totalLateFees;
 
   return {
     originalContractPrice,
     adjustmentAmount: totalAdjustments,
     effectiveContractPrice,
     hasRealRefund,
-    // Overrides that shadow the sheet's W/AD/AK/AL/M so downstream code
+    totalLateFees,
+    // Overrides that shadow the sheet's W/AD/AF/AK/AL/M so downstream code
     // that iterates enriched students gets the corrected values automatically.
     contractPrice: effectiveContractPrice,
     totalCollected: amountPaid,

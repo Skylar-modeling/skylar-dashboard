@@ -45,6 +45,17 @@ export function useSheetData() {
     return () => clearInterval(intervalRef.current);
   }, [loadData]);
 
+  // Listen for in-app mutations (e.g. a late fee added via /api/addLateFee).
+  // Give Make ~2s to write to the sheet, then refetch in the background so
+  // AF / AL and downstream views pick up the change without a hard reload.
+  useEffect(() => {
+    const onMutation = () => {
+      setTimeout(() => loadData(true), 2000);
+    };
+    window.addEventListener('skylar:lateFeeChanged', onMutation);
+    return () => window.removeEventListener('skylar:lateFeeChanged', onMutation);
+  }, [loadData]);
+
   const refresh = useCallback(() => loadData(), [loadData]);
 
   return { data, loading, error, lastUpdated, refresh };

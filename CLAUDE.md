@@ -64,6 +64,14 @@ React dashboard for Skylar Modeling (modeling school, NY + Miami). Three role ti
 - Student payment matching: by email (primary), studentId (fallback)
 - Advisor dashboard: rep ranking shows revenue sold + avg deal size; NO commission amounts or contract prices
 - Rep ranking (all views) = revenue sold desc, ties by sales count. Column order: #, Rep, Revenue Sold, Avg Deal, Close Rate, Cancel Rate, Sales, Appts (+ Commission Earned on CEO only)
+- Late fees: new row in `LATE_FEES` tab per $40 fee. `STUDENTS_MASTER!AF` sums Active rows (SUMIFS on StudentId + StudentEmail + Status="Active"). `STUDENTS_MASTER!AL` adds `+ IFERROR($AF2,0)` inside the not-cancelled branch — cancelled students' late fees still zero out. PAYMENTS_LOG!W ("Late Fee ($)") is deprecated; never write there.
+
+## Late Fees
+- CEO + Managers only — Advisors don't see the button.
+- Button lives in Student Detail modal. $40 hardcoded. Reason dropdown: "Late Fee" (default) / "Other".
+- Writes via Make.com webhook (`/api/addLateFee`, `/api/voidLateFee`). Env: `MAKE_ADD_LATE_FEE_URL`, `MAKE_VOID_LATE_FEE_URL`, `MAKE_WEBHOOK_KEY`. Sends `x-make-apikey` header.
+- 24h undo window — UI-enforced countdown. After expiry, edit the sheet directly.
+- Endpoint role gate is server-side (Clerk admin API), not just UI.
 
 ## Git & Deploy
 - Push: `git push origin main` (token auth configured in remote URL)

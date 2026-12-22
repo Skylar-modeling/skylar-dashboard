@@ -1,8 +1,41 @@
+import { useEffect, useState } from 'react';
+import { useAuth, useUser } from '@clerk/clerk-react';
 import { formatCurrency } from '../utils/formatters';
 import { classifyPayment } from '../utils/studentCalculations';
 import { formatShortDate } from '../utils/dateHelpers';
+import { addLateFee, voidLateFee } from '../api/lateFees';
+
+const LATE_FEE_AMOUNT = 40;
+const UNDO_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** True if the user can add/void late fees. CEO or any Manager role. */
+function canManageLateFees(user) {
+  const raw = user?.publicMetadata?.role;
+  const roles = Array.isArray(raw) ? raw : [raw].filter(Boolean);
+  return roles.some((r) => r === 'ceo' || (typeof r === 'string' && r.startsWith('manager_')));
+}
 
 export default function StudentDetail({ student, onClose }) {
+  const { user } = useUser();
+  const { getToken } = useAuth();
+  const allowedToManage = canManageLateFees(user);
+
+  // Fees added during THIS modal session — drives the Undo toast.
+  // Not a full history (the sheet is the source of truth for that).
+  const [sessionFees, setSessionFees] = useState([]);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogReason, setDialogReason] = useState('Late Fee');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+  // Current clock, ticked every 30s. Captured in state so we never call the
+  // impure Date.now() during render.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (sessionFees.length === 0) return;
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, [sessionFees.length]);
+
   if (!student) return null;
 
   // Prefer semantic counts computed by getStudentRecord (source-of-truth aware).
@@ -16,6 +49,68 @@ export default function StudentDetail({ student, onClose }) {
   const refundedCount = student.refundedCount != null
     ? student.refundedCount
     : (student.payments || []).filter((p) => classifyPayment(p) === 'refund').length;
+
+  // Optimistic total: what the sheet currently says + anything added in this
+  // session (sheet refresh is ~5 min). Minus anything voided in-session.
+  const persistedLateFees = Math.max(0, student.totalLateFees || 0);
+  const liveSessionFees = sessionFees.filter((f) => f.status === 'Active');
+  const sessionDelta = liveSessionFees.reduce((s, f) => s + f.amount, 0);
+  const effectiveLateFees = persistedLateFees + sessionDelta;
+  const outstandingNow = student.amountOutstanding || 0;
+  const outstandingAfter = outstandingNow + LATE_FEE_AMOUNT;
+
+  const handleAddFee = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const resp = await addLateFee(getToken, {
+        studentId: student.studentId,
+        studentEmail: student.email,
+        studentName: student.fullName,
+        reason: dialogReason,
+      });
+      setSessionFees((prev) => [
+        ...prev,
+        {
+          feeId: resp.feeId,
+          amount: resp.amount || LATE_FEE_AMOUNT,
+          reason: resp.reason || dialogReason,
+          createdAt: resp.createdAt || new Date().toISOString(),
+          status: 'Active',
+        },
+      ]);
+      setDialogOpen(false);
+      setDialogReason('Late Fee');
+      // Fire a global event so useSheetData can schedule a refetch to pick up
+      // the new sheet state (AF/AL columns update once Make writes the row).
+      window.dispatchEvent(new CustomEvent('skylar:lateFeeChanged'));
+    } catch (err) {
+      setError(err.message || 'Failed to add late fee');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUndo = async (feeId) => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await voidLateFee(getToken, { feeId });
+      setSessionFees((prev) => prev.map((f) => (f.feeId === feeId ? { ...f, status: 'Voided' } : f)));
+      window.dispatchEvent(new CustomEvent('skylar:lateFeeChanged'));
+    } catch (err) {
+      if (err.code === 'FEE_NOT_FOUND') {
+        // Already voided or never made it to the sheet — treat as success locally.
+        setSessionFees((prev) => prev.map((f) => (f.feeId === feeId ? { ...f, status: 'Voided' } : f)));
+      } else {
+        setError(err.message || 'Failed to undo late fee');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[5vh]">
@@ -113,6 +208,7 @@ export default function StudentDetail({ student, onClose }) {
               label="Outstanding"
               value={formatCurrency(student.amountOutstanding)}
               color={student.amountOutstanding > 0 ? 'amber' : 'green'}
+              caption={effectiveLateFees > 0 ? `incl. ${formatCurrency(effectiveLateFees)} late fees` : null}
             />
             <FinanceCard
               label="Failed Payments"
@@ -120,6 +216,43 @@ export default function StudentDetail({ student, onClose }) {
               color={student.failedPayments > 0 ? 'red' : 'green'}
             />
           </div>
+
+          {/* Late Fees action strip — CEO + Managers only */}
+          {allowedToManage && (
+            <div className="border border-[var(--color-border)] rounded-lg bg-[var(--color-bg-primary)]/40 p-3 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="text-sm font-semibold text-[var(--color-text-primary)]">Late fees</div>
+                  <div className="text-[11px] text-[var(--color-text-muted)]">
+                    {effectiveLateFees > 0
+                      ? `${formatCurrency(effectiveLateFees)} accrued on this account`
+                      : 'No late fees on this account'}
+                  </div>
+                </div>
+                <button
+                  onClick={() => { setDialogOpen(true); setError(null); }}
+                  disabled={submitting}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--color-accent-amber)]/15 text-[var(--color-accent-amber)] border border-[var(--color-accent-amber)]/30 hover:bg-[var(--color-accent-amber)]/25 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                  </svg>
+                  Add $40 late fee
+                </button>
+              </div>
+
+              {/* Session undo strip — one row per fee added in this modal session. */}
+              {sessionFees.map((f) => (
+                <SessionFeeRow key={f.feeId} fee={f} now={now} onUndo={() => handleUndo(f.feeId)} submitting={submitting} />
+              ))}
+
+              {error && (
+                <div className="text-xs text-[var(--color-accent-red)] bg-[var(--color-accent-red)]/10 border border-[var(--color-accent-red)]/30 rounded px-3 py-2">
+                  {error}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Payment History */}
           <div>
@@ -195,6 +328,117 @@ export default function StudentDetail({ student, onClose }) {
               </div>
             </div>
           )}
+        </div>
+      </div>
+
+      {dialogOpen && (
+        <AddLateFeeDialog
+          studentName={student.fullName || 'this student'}
+          outstandingNow={outstandingNow}
+          outstandingAfter={outstandingAfter}
+          reason={dialogReason}
+          onReasonChange={setDialogReason}
+          submitting={submitting}
+          onConfirm={handleAddFee}
+          onCancel={() => { setDialogOpen(false); setDialogReason('Late Fee'); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function SessionFeeRow({ fee, now, onUndo, submitting }) {
+  const createdMs = new Date(fee.createdAt).getTime();
+  const elapsed = now - createdMs;
+  const remaining = Math.max(0, UNDO_WINDOW_MS - elapsed);
+  const canUndo = fee.status === 'Active' && remaining > 0;
+
+  const label = fee.status === 'Voided'
+    ? 'Voided'
+    : canUndo
+      ? `Undo (${formatRemaining(remaining)})`
+      : 'Undo window expired';
+
+  return (
+    <div className="flex items-center justify-between gap-3 text-xs bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded px-3 py-2">
+      <div className="min-w-0">
+        <span className={fee.status === 'Voided' ? 'line-through text-[var(--color-text-muted)]' : 'text-[var(--color-text-primary)] font-medium'}>
+          {formatCurrency(fee.amount)} late fee
+        </span>
+        <span className="text-[var(--color-text-muted)] ml-2">· {fee.reason}</span>
+      </div>
+      <button
+        onClick={onUndo}
+        disabled={!canUndo || submitting}
+        className="px-2 py-1 rounded text-[11px] font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-primary)]/60 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+      >
+        {label}
+      </button>
+    </div>
+  );
+}
+
+function formatRemaining(ms) {
+  const totalMin = Math.floor(ms / 60000);
+  const hrs = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
+
+function AddLateFeeDialog({ studentName, outstandingNow, outstandingAfter, reason, onReasonChange, submitting, onConfirm, onCancel }) {
+  return (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center" role="dialog" aria-modal="true">
+      <div className="absolute inset-0 bg-black/70" onClick={submitting ? undefined : onCancel} />
+      <div className="relative w-full max-w-md mx-4 bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-xl shadow-2xl p-5 space-y-4">
+        <div>
+          <h3 className="text-base font-semibold text-[var(--color-text-primary)]">
+            Add $40 late fee?
+          </h3>
+          <p className="text-xs text-[var(--color-text-muted)] mt-1">
+            This will add a $40 line item to <span className="text-[var(--color-text-primary)] font-medium">{studentName}</span>&apos;s account.
+          </p>
+        </div>
+
+        <div className="bg-[var(--color-bg-primary)]/50 rounded-lg border border-[var(--color-border)] p-3 text-xs space-y-1">
+          <div className="flex justify-between">
+            <span className="text-[var(--color-text-muted)]">Balance now</span>
+            <span className="text-[var(--color-text-primary)] font-medium">{formatCurrency(outstandingNow)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[var(--color-text-muted)]">After fee</span>
+            <span className="text-[var(--color-accent-amber)] font-medium">{formatCurrency(outstandingAfter)}</span>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-[var(--color-text-muted)] mb-1">Reason (optional)</label>
+          <select
+            value={reason}
+            onChange={(e) => onReasonChange(e.target.value)}
+            disabled={submitting}
+            className="w-full bg-[var(--color-bg-primary)] border border-[var(--color-border)] rounded px-3 py-2 text-sm text-[var(--color-text-primary)] disabled:opacity-60"
+          >
+            <option value="Late Fee">Late Fee</option>
+            <option value="Other">Other</option>
+          </select>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            onClick={onCancel}
+            disabled={submitting}
+            className="px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-primary)]/60 disabled:opacity-50 cursor-pointer transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={onConfirm}
+            disabled={submitting}
+            className="px-3 py-1.5 text-xs font-medium rounded-md bg-[var(--color-accent-amber)] text-black hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+          >
+            {submitting ? 'Adding…' : 'Add $40 late fee'}
+          </button>
         </div>
       </div>
     </div>
@@ -294,3 +538,4 @@ function truncateId(id) {
   if (id.length <= 12) return id;
   return id.slice(0, 6) + '...' + id.slice(-4);
 }
+
