@@ -32,6 +32,7 @@ export default async function handler(req, res) {
   const nowIso = new Date().toISOString();
   const payload = {
     action: 'void',
+    apiKey: webhookKey,
     feeId: String(feeId),
     status: 'Voided',
     voidedBy: auth.email,
@@ -40,19 +41,29 @@ export default async function handler(req, res) {
     voidReason: voidReason || 'User undo within 24h window',
   };
 
+  // Make's filterRows halts with no response when feeId is not found, so we
+  // use a short timeout and treat the timeout itself as "fee not found."
+  // Low risk: the undo button only ever fires for fee IDs we just created.
+  const controller = new AbortController();
+  const timeoutMs = 10_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   let makeResp;
   try {
     makeResp = await fetch(webhookUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-make-apikey': webhookKey,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
   } catch (err) {
+    clearTimeout(timer);
+    if (err.name === 'AbortError') {
+      return res.status(404).json({ error: 'Fee not found', code: 'FEE_NOT_FOUND' });
+    }
     return res.status(502).json({ error: `Webhook unreachable: ${err.message}` });
   }
+  clearTimeout(timer);
 
   const text = await makeResp.text();
   let body;

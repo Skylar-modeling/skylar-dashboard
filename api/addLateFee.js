@@ -41,6 +41,7 @@ export default async function handler(req, res) {
 
   const payload = {
     action: 'add',
+    apiKey: webhookKey,
     feeId,
     studentId: String(studentId),
     studentEmail: String(studentEmail),
@@ -57,10 +58,7 @@ export default async function handler(req, res) {
   try {
     makeResp = await fetch(webhookUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-make-apikey': webhookKey,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
   } catch (err) {
