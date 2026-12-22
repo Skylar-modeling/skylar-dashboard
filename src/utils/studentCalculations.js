@@ -186,6 +186,30 @@ export function getEnrichedStudents(data) {
   return enriched;
 }
 
+/**
+ * All LATE_FEES rows (Active + Voided) that belong to a given student,
+ * sorted newest-first by Date. Match on StudentId AND StudentEmail to
+ * mirror the STUDENTS_MASTER!AF SUMIFS and avoid cross-pollution when
+ * a Student ID appears on multiple rows.
+ */
+export function getLateFeeRowsForStudent(data, student) {
+  if (!data?.LATE_FEES || !student) return [];
+  const sid = student.studentId || '';
+  const email = (student.email || '').toLowerCase();
+  if (!sid && !email) return [];
+
+  return data.LATE_FEES
+    .filter((f) => {
+      const matchSid = sid && f.studentId && f.studentId === sid;
+      const matchEmail = email && f.studentEmail && f.studentEmail.toLowerCase() === email;
+      // Match when either key hits — gives us the right rows even if one side
+      // was written sparsely upstream.
+      return matchSid || matchEmail;
+    })
+    .slice()
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+}
+
 export function getStudentRecord(data, student) {
   // Idempotency: if `student` was already enriched, use its ORIGINAL contract
   // price (before adjustments were folded in) as the base — otherwise the raw M.
@@ -206,6 +230,7 @@ export function getStudentRecord(data, student) {
       successfulCount: 0,
       adjustmentCount: 0,
       payments: [],
+      lateFeeRows: getLateFeeRowsForStudent(data, baseStudent),
     };
   }
 
@@ -242,6 +267,7 @@ export function getStudentRecord(data, student) {
     refundedCount,
     adjustmentCount,
     payments: sortedPayments,
+    lateFeeRows: getLateFeeRowsForStudent(data, baseStudent),
   };
 }
 

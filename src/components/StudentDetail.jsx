@@ -28,13 +28,12 @@ export default function StudentDetail({ student, onClose }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   // Current clock, ticked every 30s. Captured in state so we never call the
-  // impure Date.now() during render.
+  // impure Date.now() during render. Drives the Undo countdown.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (sessionFees.length === 0) return;
     const id = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(id);
-  }, [sessionFees.length]);
+  }, []);
 
   if (!student) return null;
 
@@ -50,12 +49,30 @@ export default function StudentDetail({ student, onClose }) {
     ? student.refundedCount
     : (student.payments || []).filter((p) => classifyPayment(p) === 'refund').length;
 
-  // Optimistic total: what the sheet currently says + anything added in this
-  // session (sheet refresh is ~5 min). Minus anything voided in-session.
-  const persistedLateFees = Math.max(0, student.totalLateFees || 0);
-  const liveSessionFees = sessionFees.filter((f) => f.status === 'Active');
-  const sessionDelta = liveSessionFees.reduce((s, f) => s + f.amount, 0);
-  const effectiveLateFees = persistedLateFees + sessionDelta;
+  // Merge persisted LATE_FEES rows for this student with any session fees
+  // that haven't surfaced in the refetch yet. Session rows are deduped by
+  // feeId — once the sheet refresh brings them in, the persisted version
+  // wins (it carries authoritative Status / VoidedAt fields).
+  const persistedRows = student.lateFeeRows || [];
+  const persistedIds = new Set(persistedRows.map((f) => f.feeId));
+  const sessionOnly = sessionFees
+    .filter((f) => !persistedIds.has(f.feeId))
+    .map((f) => ({
+      feeId: f.feeId,
+      date: f.createdAt,
+      amount: f.amount,
+      reason: f.reason,
+      status: f.status,
+      voidedAt: '',
+      _session: true,
+    }));
+  const mergedFees = [...persistedRows, ...sessionOnly].sort(
+    (a, b) => (b.date || '').localeCompare(a.date || '')
+  );
+
+  const effectiveLateFees = mergedFees
+    .filter((f) => (f.status || '').toLowerCase() === 'active')
+    .reduce((s, f) => s + (f.amount || 0), 0);
   const outstandingNow = student.amountOutstanding || 0;
   const outstandingAfter = outstandingNow + LATE_FEE_AMOUNT;
 
@@ -241,9 +258,10 @@ export default function StudentDetail({ student, onClose }) {
                 </button>
               </div>
 
-              {/* Session undo strip — one row per fee added in this modal session. */}
-              {sessionFees.map((f) => (
-                <SessionFeeRow key={f.feeId} fee={f} now={now} onUndo={() => handleUndo(f.feeId)} submitting={submitting} />
+              {/* Every late fee ever recorded for this student — Active + Voided,
+                  newest first. Undo stays available for 24h after the fee's Date. */}
+              {mergedFees.map((f) => (
+                <LateFeeRow key={f.feeId} fee={f} now={now} onUndo={() => handleUndo(f.feeId)} submitting={submitting} />
               ))}
 
               {error && (
@@ -347,13 +365,21 @@ export default function StudentDetail({ student, onClose }) {
   );
 }
 
-function SessionFeeRow({ fee, now, onUndo, submitting }) {
-  const createdMs = new Date(fee.createdAt).getTime();
-  const elapsed = now - createdMs;
+function LateFeeRow({ fee, now, onUndo, submitting }) {
+  const createdMs = fee.date ? new Date(fee.date).getTime() : NaN;
+  const isVoided = (fee.status || '').toLowerCase() === 'voided';
+  const elapsed = isFinite(createdMs) ? now - createdMs : Infinity;
   const remaining = Math.max(0, UNDO_WINDOW_MS - elapsed);
-  const canUndo = fee.status === 'Active' && remaining > 0;
+  const canUndo = !isVoided && remaining > 0;
 
-  const label = fee.status === 'Voided'
+  const addedLabel = formatFeeDate(fee.date);
+  const voidedLabel = isVoided ? formatFeeDate(fee.voidedAt) : '';
+
+  const amountClass = isVoided
+    ? 'line-through text-[var(--color-text-muted)]'
+    : 'text-[var(--color-text-primary)] font-medium';
+
+  const buttonLabel = isVoided
     ? 'Voided'
     : canUndo
       ? `Undo (${formatRemaining(remaining)})`
@@ -361,18 +387,26 @@ function SessionFeeRow({ fee, now, onUndo, submitting }) {
 
   return (
     <div className="flex items-center justify-between gap-3 text-xs bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded px-3 py-2">
-      <div className="min-w-0">
-        <span className={fee.status === 'Voided' ? 'line-through text-[var(--color-text-muted)]' : 'text-[var(--color-text-primary)] font-medium'}>
+      <div className="min-w-0 flex-1">
+        <span className={amountClass}>
           {formatCurrency(fee.amount)} late fee
         </span>
-        <span className="text-[var(--color-text-muted)] ml-2">· {fee.reason}</span>
+        {fee.reason && (
+          <span className="text-[var(--color-text-muted)] ml-2">· {fee.reason}</span>
+        )}
+        {addedLabel && (
+          <span className="text-[var(--color-text-muted)] ml-2">· Added {addedLabel}</span>
+        )}
+        {isVoided && voidedLabel && (
+          <span className="text-[var(--color-text-muted)] ml-2">· Voided {voidedLabel}</span>
+        )}
       </div>
       <button
         onClick={onUndo}
         disabled={!canUndo || submitting}
-        className="px-2 py-1 rounded text-[11px] font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-primary)]/60 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
+        className="shrink-0 px-2 py-1 rounded text-[11px] font-medium border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-primary)]/60 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
       >
-        {label}
+        {buttonLabel}
       </button>
     </div>
   );
@@ -384,6 +418,13 @@ function formatRemaining(ms) {
   const mins = totalMin % 60;
   if (hrs > 0) return `${hrs}h ${mins}m`;
   return `${mins}m`;
+}
+
+function formatFeeDate(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function AddLateFeeDialog({ studentName, outstandingNow, outstandingAfter, reason, onReasonChange, submitting, onConfirm, onCancel }) {
